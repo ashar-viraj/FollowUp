@@ -20,7 +20,7 @@ const withUploader = { uploader: { select: publicUserSelect } } as const;
 /** Basename only, no control characters, at most 200 chars; falls back to "file". */
 export function sanitizeFilename(raw: string): string {
   const base = raw.split(/[/\\]/).pop() ?? "";
-  // eslint-disable-next-line no-control-regex
+   
   const clean = base.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, FILENAME_MAX).trim();
   return clean === "" || clean === "." || clean === ".." ? "file" : clean;
 }
