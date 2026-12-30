@@ -1,0 +1,8 @@
+1. I want to create a web app in which users can create their accounts.
+2. THe user can create tasks.
+3. The user can add their friends in that task that needs to be completed.
+4. They can assign the task to the person that should complete the task.
+5. The user can mark that their part of the task is completed or not.
+6. Anyone that are part of the task can take follow ups from different persons by tagging the person that are in that task in form of chat and can access the chat for each task.
+7. Ask more questions that can be added to this web app that you can think of and the clarify the tech stack and the design and anything that you need to clarify to implement this.
+8. Create a detailed plan before implementing this.

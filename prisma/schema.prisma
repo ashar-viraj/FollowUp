@@ -1,0 +1,294 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+  // Generated client is imported by both Next.js and the custom server (tsx/esbuild).
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────── Better Auth tables (field names required by Better Auth) ─────────────
+
+model User {
+  id              String   @id
+  name            String
+  email           String   @unique
+  emailVerified   Boolean  @default(false)
+  image           String?
+  username        String   @unique // lowercase, ^[a-z0-9_]{3,20}$
+  displayUsername String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  sessions Session[]
+  accounts Account[]
+
+  sentFriendRequests     Friendship[]   @relation("FriendshipRequester")
+  receivedFriendRequests Friendship[]   @relation("FriendshipAddressee")
+  ownedTasks             Task[]         @relation("TaskOwner")
+  memberships            TaskMember[]
+  parts                  TaskPart[]
+  messages               Message[]
+  mentionsReceived       Mention[]      @relation("MentionMentioned")
+  mentionsSent           Mention[]      @relation("MentionRequester")
+  attachments            Attachment[]
+  activity               ActivityEvent[]
+  notifications          Notification[] @relation("NotificationRecipient")
+  notificationsCaused    Notification[] @relation("NotificationActor")
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ───────────── FollowUp domain ─────────────
+
+enum FriendshipStatus {
+  PENDING
+  ACCEPTED
+}
+
+/// At most one row per unordered pair (enforced by the friends service).
+model Friendship {
+  id          String           @id @default(cuid())
+  requesterId String
+  addresseeId String
+  status      FriendshipStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  requester User @relation("FriendshipRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  addressee User @relation("FriendshipAddressee", fields: [addresseeId], references: [id], onDelete: Cascade)
+
+  @@unique([requesterId, addresseeId])
+  @@index([addresseeId])
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum TaskRole {
+  OWNER
+  MEMBER
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  title       String
+  description String?
+  dueAt       DateTime?
+  priority    Priority  @default(MEDIUM)
+  ownerId     String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  owner         User            @relation("TaskOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members       TaskMember[]
+  parts         TaskPart[]
+  messages      Message[]
+  mentions      Mention[]
+  attachments   Attachment[]
+  activity      ActivityEvent[]
+  notifications Notification[]
+
+  @@index([ownerId])
+}
+
+model TaskMember {
+  id        String   @id @default(cuid())
+  taskId    String
+  userId    String
+  role      TaskRole @default(MEMBER)
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, userId])
+  @@index([userId])
+}
+
+model TaskPart {
+  id          String    @id @default(cuid())
+  taskId      String
+  assigneeId  String
+  description String?
+  dueAt       DateTime?
+  priority    Priority?
+  done        Boolean   @default(false)
+  doneAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  task     Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  assignee User @relation(fields: [assigneeId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, assigneeId])
+  @@index([assigneeId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  taskId    String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  task        Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author      User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  mentions    Mention[]
+  attachments Attachment[]
+
+  @@index([taskId, createdAt])
+}
+
+/// A mention is a follow-up request from `requester` to `mentionedUser`.
+model Mention {
+  id              String    @id @default(cuid())
+  messageId       String
+  taskId          String
+  mentionedUserId String
+  requesterId     String
+  resolvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  message       Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  task          Task    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  mentionedUser User    @relation("MentionMentioned", fields: [mentionedUserId], references: [id], onDelete: Cascade)
+  requester     User    @relation("MentionRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, mentionedUserId])
+  @@index([mentionedUserId, resolvedAt])
+  @@index([requesterId, resolvedAt])
+  @@index([taskId])
+}
+
+enum AttachmentStatus {
+  PENDING
+  READY
+}
+
+model Attachment {
+  id         String           @id @default(cuid())
+  taskId     String
+  messageId  String?
+  uploaderId String
+  storageKey String           @unique
+  filename   String
+  mime       String
+  size       Int
+  status     AttachmentStatus @default(PENDING)
+  createdAt  DateTime         @default(now())
+
+  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  message  Message? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  uploader User     @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([messageId])
+}
+
+enum ActivityType {
+  TASK_CREATED
+  TASK_UPDATED
+  MEMBER_ADDED
+  MEMBER_REMOVED
+  PART_ASSIGNED
+  PART_UPDATED
+  PART_REMOVED
+  PART_DONE
+  PART_REOPENED
+  ATTACHMENT_ADDED
+}
+
+model ActivityEvent {
+  id        String       @id @default(cuid())
+  taskId    String
+  actorId   String
+  type      ActivityType
+  data      Json         @default("{}")
+  createdAt DateTime     @default(now())
+
+  task  Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+}
+
+enum NotificationType {
+  FRIEND_REQUEST
+  FRIEND_ACCEPTED
+  ADDED_TO_TASK
+  PART_ASSIGNED
+  PART_COMPLETED
+  MENTION
+  DUE_SOON
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  taskId    String?
+  actorId   String?
+  data      Json             @default("{}")
+  readAt    DateTime?
+  dedupeKey String?          @unique
+  createdAt DateTime         @default(now())
+
+  user  User  @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  actor User? @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  task  Task? @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
