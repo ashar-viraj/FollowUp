@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { resetSocket } from "@/hooks/useSocket";
 import { authClient } from "@/lib/auth-client";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { loginSchema } from "@/lib/validation";
 import { FieldError } from "./FieldError";
 
@@ -32,7 +34,8 @@ export function LoginForm({ next }: { next: string }) {
       setFormError(error.status === 401 ? "Wrong email or password" : (error.message ?? "Could not log in"));
       return;
     }
-    router.replace(next);
+    resetSocket(); // never reuse a socket opened under a previous session
+    router.replace(safeNextPath(next));
     router.refresh();
   }
 

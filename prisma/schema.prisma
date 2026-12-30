@@ -228,6 +228,8 @@ model Attachment {
   mime       String
   size       Int
   status     AttachmentStatus @default(PENDING)
+  /// A chat composer upload not yet sent with a message: hidden from the task's files.
+  draft      Boolean          @default(false)
   createdAt  DateTime         @default(now())
 
   task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)

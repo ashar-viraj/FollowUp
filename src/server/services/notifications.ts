@@ -80,20 +80,27 @@ export async function listNotifications(
       readAt: true,
       createdAt: true,
       actor: { select: publicUserSelect },
-      task: { select: { title: true } },
+      // Live title only while the viewer is still a member (non-members learn nothing new about a task).
+      task: { select: { title: true, members: { where: { userId: actorId }, select: { id: true } } } },
     },
   });
-  return rows.map((n) => ({
+  return rows.map((n) => {
+    const data = n.data && typeof n.data === "object" && !Array.isArray(n.data) ? (n.data as Record<string, unknown>) : {};
+    const stillMember = !!n.task && n.task.members.length > 0;
+    // Fall back to the title snapshotted when the notification was created.
+    const snapshot = typeof data.taskTitle === "string" ? data.taskTitle : null;
+    return {
     id: n.id,
     type: n.type,
     actor: n.actor,
     taskId: n.taskId,
-    taskTitle: n.task?.title ?? null,
-    data: n.data && typeof n.data === "object" && !Array.isArray(n.data) ? (n.data as Record<string, unknown>) : {},
+    taskTitle: stillMember ? n.task!.title : snapshot,
+    data,
     readAt: n.readAt,
     createdAt: n.createdAt,
     href: notificationHref(n),
-  }));
+    };
+  });
 }
 
 /** Mark the actor's own unread notifications as read. Returns how many changed. */

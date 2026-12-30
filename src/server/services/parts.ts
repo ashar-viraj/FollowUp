@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { partInputSchema, type PartInput } from "@/lib/validation";
 import { AppError, parseOrThrow } from "@/server/errors";
 import { emitToTask } from "@/server/realtime/emit";
-import { requireMember, requireOwner } from "./access";
+import { lockTask, requireMember, requireOwner } from "./access";
 import { logActivity } from "./activity";
 import { notify } from "./notifications";
 import { partInclude, toPartDTO, touchTask } from "./tasks";
@@ -22,6 +22,8 @@ export async function assignPart(actorId: string, taskId: string, input: PartInp
   };
 
   const { part, created, taskTitle } = await db.$transaction(async (tx) => {
+    // Serialise with removeMember: the membership check below must see a committed removal.
+    await lockTask(tx, taskId);
     await requireOwner(actorId, taskId, tx);
     const member = await tx.taskMember.findUnique({
       where: { taskId_userId: { taskId, userId: data.assigneeId } },

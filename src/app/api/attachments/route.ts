@@ -8,10 +8,11 @@ const bodySchema = z.object({
   filename: z.string(),
   mime: z.string().optional(),
   size: z.number(),
+  purpose: z.enum(["task", "chat"]).optional(),
 });
 
 /**
- * POST /api/attachments { taskId, filename, mime?, size }
+ * POST /api/attachments { taskId, filename, mime?, size, purpose?: "task" | "chat" }
  * → 201 { attachmentId, uploadUrl, headers: { "Content-Type" } }.
  * Then PUT the file to uploadUrl with exactly those headers and POST /api/attachments/:id/confirm.
  */

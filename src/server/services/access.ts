@@ -36,3 +36,12 @@ export async function isMember(userId: string, taskId: string): Promise<boolean>
   });
   return !!m;
 }
+
+/**
+ * Serialise membership-sensitive writes on one task (remove member vs. assign part /
+ * post a mention). Call first in the transaction, before reading membership; the lock
+ * is released when the transaction ends.
+ */
+export async function lockTask(tx: Tx, taskId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('task:' || ${taskId}::text))`;
+}

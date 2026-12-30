@@ -1,11 +1,13 @@
 // S3-compatible object storage (Cloudflare R2 in production, MinIO/moto locally).
 // The client is built lazily from env so importing this module never needs S3 config.
 import {
+  CopyObjectCommand,
   CreateBucketCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -13,6 +15,12 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /** Presigned URLs live for 5 minutes. */
 export const PRESIGN_EXPIRES_SECONDS = 300;
+
+/** Prefix of the upload staging area. Clients PUT here; confirm copies to the final key. */
+export const STAGING_PREFIX = "staging/";
+
+/** Where the client uploads the bytes of attachment `attachmentId`. */
+export const stagingKey = (attachmentId: string): string => `${STAGING_PREFIX}${attachmentId}`;
 
 const g = globalThis as unknown as { __followupS3?: S3Client };
 
@@ -96,6 +104,42 @@ export async function headSize(key: string): Promise<number | null> {
 /** Delete an object. Deleting a missing key is not an error. */
 export async function remove(key: string): Promise<void> {
   await s3().send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
+}
+
+/**
+ * Server-side copy of `fromKey` to `toKey` (overwrites `toKey`).
+ * Returns false if `fromKey` doesn't exist.
+ */
+export async function copyObject(fromKey: string, toKey: string): Promise<boolean> {
+  const Bucket = bucket();
+  try {
+    await s3().send(
+      new CopyObjectCommand({
+        Bucket,
+        Key: toKey,
+        // Bucket and key, each segment URL-encoded (slashes kept as separators).
+        CopySource: `${encodeURIComponent(Bucket)}/${fromKey.split("/").map(encodeURIComponent).join("/")}`,
+      }),
+    );
+    return true;
+  } catch (e) {
+    if (isNotFound(e)) return false;
+    throw e;
+  }
+}
+
+/** Keys under `prefix` last modified strictly before `olderThan` (all pages). */
+export async function listKeys(prefix: string, olderThan: Date): Promise<string[]> {
+  const keys: string[] = [];
+  let ContinuationToken: string | undefined;
+  do {
+    const r = await s3().send(new ListObjectsV2Command({ Bucket: bucket(), Prefix: prefix, ContinuationToken }));
+    for (const o of r.Contents ?? []) {
+      if (o.Key && o.LastModified && o.LastModified.getTime() < olderThan.getTime()) keys.push(o.Key);
+    }
+    ContinuationToken = r.IsTruncated ? r.NextContinuationToken : undefined;
+  } while (ContinuationToken);
+  return keys;
 }
 
 /** Create the configured bucket if it doesn't exist (dev/test only). */

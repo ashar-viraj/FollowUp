@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { resetSocket } from "@/hooks/useSocket";
 import { authClient } from "@/lib/auth-client";
 import { signUpSchema } from "@/lib/validation";
 import { FieldError } from "./FieldError";
@@ -35,6 +36,7 @@ export function SignUpForm() {
       else setFormError(msg);
       return;
     }
+    resetSocket(); // never reuse a socket opened under a previous session
     router.replace("/");
     router.refresh();
   }

@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { listActivity } from "@/server/services/activity";
+import { confirmUpload, requestUpload } from "@/server/services/attachments";
+import * as storage from "@/server/storage";
 import { createTask, deleteTask, getTaskDetail, listMyTasks, updateTask } from "@/server/services/tasks";
 import { resetDb } from "../helpers/db";
 import { makePart, makeTask, makeUser } from "../helpers/factories";
@@ -86,6 +88,49 @@ describe("tasks", () => {
     expect(await db.taskMember.count()).toBe(0);
     expect(await db.taskPart.count()).toBe(0);
     await expect(getTaskDetail(a.id, t.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("deleteTask removes the task's stored files (final and staging objects)", async () => {
+    await storage.ensureBucket();
+    const a = await makeUser();
+    const t = await makeTask(a.id);
+    const putTo = async (u: { uploadUrl: string; headers: Record<string, string> }, body: string) => {
+      const res = await fetch(u.uploadUrl, { method: "PUT", headers: u.headers, body });
+      expect(res.ok).toBe(true);
+    };
+    const ready = await requestUpload(a.id, t.id, { filename: "r.txt", mime: "text/plain", size: 5 });
+    await putTo(ready, "ready");
+    await confirmUpload(a.id, ready.attachmentId);
+    const pending = await requestUpload(a.id, t.id, { filename: "p.txt", mime: "text/plain", size: 7 });
+    await putTo(pending, "pending");
+    const readyKey = (await db.attachment.findUniqueOrThrow({ where: { id: ready.attachmentId } })).storageKey;
+    expect(await storage.headSize(readyKey)).toBe(5);
+    expect(await storage.headSize(`staging/${pending.attachmentId}`)).toBe(7);
+
+    await deleteTask(a.id, t.id);
+    expect(await db.attachment.count()).toBe(0);
+    expect(await storage.headSize(readyKey)).toBeNull();
+    expect(await storage.headSize(`staging/${pending.attachmentId}`)).toBeNull();
+  });
+
+  it("deleteTask still succeeds when removing an object fails (logged)", async () => {
+    await storage.ensureBucket();
+    const a = await makeUser();
+    const t = await makeTask(a.id);
+    await db.attachment.create({
+      data: { taskId: t.id, uploaderId: a.id, storageKey: `tasks/${t.id}/x`, filename: "x", mime: "text/plain", size: 1, status: "READY" },
+    });
+    const prev = process.env.S3_BUCKET;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.S3_BUCKET = "no-such-bucket-followup";
+    try {
+      await deleteTask(a.id, t.id);
+    } finally {
+      process.env.S3_BUCKET = prev;
+    }
+    expect(await db.task.count()).toBe(0);
+    expect(errSpy).toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 
   it("getTaskDetail returns the full detail: owner first, parts by assignee name, viewer's part", async () => {

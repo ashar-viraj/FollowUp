@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { resetSocket } from "@/hooks/useSocket";
 import { authClient } from "@/lib/auth-client";
 import type { PublicUser } from "@/server/services/types";
 
@@ -36,6 +37,7 @@ export function UserMenu({ user }: { user: PublicUser }) {
         <DropdownMenuItem
           onSelect={async () => {
             await authClient.signOut();
+            resetSocket(); // the socket authenticated as this user at handshake
             router.replace("/login");
             router.refresh();
           }}

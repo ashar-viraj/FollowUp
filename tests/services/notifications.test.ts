@@ -127,3 +127,21 @@ describe("notifications", () => {
     expect(await listNotifications(bob.id, { limit: 2 })).toHaveLength(2);
   });
 });
+
+describe("listNotifications after removal (review finding #12)", () => {
+  beforeEach(resetDb);
+
+  it("a removed member sees the snapshot title, not later renames", async () => {
+    const owner = await makeUser();
+    const bob = await makeUser();
+    const t = await makeTask(owner.id, { title: "Original", memberIds: [bob.id] });
+    await db.notification.create({
+      data: { userId: bob.id, type: "ADDED_TO_TASK", taskId: t.id, actorId: owner.id, data: { taskTitle: "Original" } },
+    });
+    expect((await listNotifications(bob.id))[0].taskTitle).toBe("Original");
+    await db.task.update({ where: { id: t.id }, data: { title: "Renamed secret" } });
+    expect((await listNotifications(bob.id))[0].taskTitle).toBe("Renamed secret"); // still a member
+    await db.taskMember.deleteMany({ where: { taskId: t.id, userId: bob.id } });
+    expect((await listNotifications(bob.id))[0].taskTitle).toBe("Original");
+  });
+});

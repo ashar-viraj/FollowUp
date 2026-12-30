@@ -4,6 +4,7 @@ import { notify } from "@/server/services/notifications";
 import { emitToTask, emitToUser, removeUserFromTaskRoom } from "@/server/realtime/emit";
 import { listActivity } from "@/server/services/activity";
 import { removeFriend } from "@/server/services/friends";
+import { lockTask } from "@/server/services/access";
 import { addMember, listAddableFriends, removeMember } from "@/server/services/members";
 import { getTaskDetail } from "@/server/services/tasks";
 import { resetDb } from "../helpers/db";
@@ -103,6 +104,22 @@ describe("members", () => {
     expect(vi.mocked(removeUserFromTaskRoom)).toHaveBeenCalledWith(m.id, t.id);
     expect(vi.mocked(emitToUser)).toHaveBeenCalledWith(m.id, "task:removed", { taskId: t.id });
     expect(vi.mocked(emitToTask)).toHaveBeenCalledWith(t.id, "task:changed", { taskId: t.id });
+  });
+
+  it("removing a member waits for an in-flight assignment and deletes the part it created", async () => {
+    const ann = await makeUser();
+    const bob = await makeUser();
+    const t = await makeTask(ann.id, { memberIds: [bob.id] });
+    let removing: Promise<unknown> | undefined;
+    await db.$transaction(async (tx) => {
+      await lockTask(tx, t.id); // what assignPart does first
+      removing = removeMember(ann.id, t.id, bob.id);
+      await new Promise((r) => setTimeout(r, 300));
+      await tx.taskPart.create({ data: { taskId: t.id, assigneeId: bob.id } });
+    });
+    await removing;
+    expect(await db.taskPart.count()).toBe(0);
+    expect(await db.taskMember.count({ where: { taskId: t.id } })).toBe(1);
   });
 
   it("a member can leave; a member can't remove someone else", async () => {

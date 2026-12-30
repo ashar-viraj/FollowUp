@@ -5,6 +5,7 @@ import { deriveTaskStatus } from "@/lib/task-status";
 import { taskInputSchema, prioritySchema, type TaskInput } from "@/lib/validation";
 import { AppError, parseOrThrow } from "@/server/errors";
 import { emitToTask } from "@/server/realtime/emit";
+import * as storage from "@/server/storage";
 import { requireMember, requireOwner } from "./access";
 import { logActivity } from "./activity";
 import {
@@ -111,11 +112,25 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 /** Owner only. Cascades to members, parts, chat, attachments rows, activity and notifications. */
 export async function deleteTask(actorId: string, taskId: string): Promise<void> {
-  await db.$transaction(async (tx) => {
+  const keys = await db.$transaction(async (tx) => {
     await requireOwner(actorId, taskId, tx);
+    const files = await tx.attachment.findMany({
+      where: { taskId },
+      select: { id: true, storageKey: true, status: true },
+    });
     await tx.task.delete({ where: { id: taskId } });
+    return files.flatMap((f) => (f.status === "PENDING" ? [f.storageKey, storage.stagingKey(f.id)] : [f.storageKey]));
   });
   emitToTask(taskId, "task:removed", { taskId });
+
+  // After commit, best effort: the rows are gone, so a failure only leaves an unreachable object.
+  for (const key of keys) {
+    try {
+      await storage.remove(key);
+    } catch (e) {
+      console.error("[tasks] failed to remove object", key, e);
+    }
+  }
 }
 
 // ───────────── reads ─────────────

@@ -4,6 +4,9 @@ import { useEffect, useRef } from "react";
 import type { MessageDTO } from "@/server/services/types";
 import { useSocket } from "./useSocket";
 
+/** Window event fired after every successful `task:join` ack (detail: `{ taskId }`). */
+export const TASK_JOINED_EVENT = "followup:task-joined";
+
 export type TaskChannelHandlers = {
   onMessage?(m: MessageDTO): void;
   onChanged?(): void;
@@ -27,6 +30,11 @@ export function useTaskChannel(taskId: string, handlers: TaskChannelHandlers): v
     const join = () => {
       socket.emit("task:join", { taskId }, (ack: { ok: boolean; error?: string } | undefined) => {
         if (ack && !ack.ok) ref.current.onRemoved?.();
+        else if (ack?.ok) {
+          // Tell listeners (the chat) the room is live, so they can fetch anything
+          // posted between the server render / disconnect and this join.
+          window.dispatchEvent(new CustomEvent(TASK_JOINED_EVENT, { detail: { taskId } }));
+        }
       });
     };
     const onMessage = (m: MessageDTO) => {

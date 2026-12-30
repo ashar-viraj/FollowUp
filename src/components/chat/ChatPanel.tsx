@@ -10,6 +10,7 @@ import {
 } from "@/app/(app)/follow-ups/actions";
 import { Card } from "@/components/ui/card";
 import { useSocket } from "@/hooks/useSocket";
+import { TASK_JOINED_EVENT } from "@/hooks/useTaskChannel";
 import { readErrorMessage } from "@/lib/upload";
 import type { MessageDTO, PublicUser, TaskMemberDTO } from "@/server/services/types";
 import { Composer } from "./Composer";
@@ -121,22 +122,23 @@ export function ChatPanel({
 
   useEffect(() => {
     if (!socket) return;
-    let seenFirstConnect = socket.connected;
     const onMessage = (raw: Parameters<typeof reviveMessage>[0]) => onSocketMessage(raw);
-    const onConnect = () => {
-      if (!seenFirstConnect) {
-        seenFirstConnect = true;
-        return;
-      }
-      void catchUp();
-    };
     socket.on("message:new", onMessage);
-    socket.on("connect", onConnect);
     return () => {
       socket.off("message:new", onMessage);
-      socket.off("connect", onConnect);
     };
   }, [socket]);
+
+  // After EVERY successful room join (first one included), fetch what we may have
+  // missed: messages posted between the server render and the join, or while
+  // disconnected. Merging by id makes this idempotent.
+  useEffect(() => {
+    const onJoined = (e: Event) => {
+      if ((e as CustomEvent<{ taskId: string }>).detail?.taskId === taskId) void catchUp();
+    };
+    window.addEventListener(TASK_JOINED_EVENT, onJoined);
+    return () => window.removeEventListener(TASK_JOINED_EVENT, onJoined);
+  }, [taskId]);
 
   /** Load the next older page. Resolves to how many messages were added. */
   const loadOlder = useCallback(async (): Promise<number> => {

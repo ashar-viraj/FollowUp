@@ -19,7 +19,7 @@ export async function runDueReminders(now: Date): Promise<number> {
         { dueAt: null, task: { dueAt: { gt: now, lte: end } } },
       ],
     },
-    select: { id: true, taskId: true, assigneeId: true, dueAt: true, task: { select: { dueAt: true } } },
+    select: { id: true, taskId: true, assigneeId: true, dueAt: true, task: { select: { dueAt: true, title: true } } },
   });
 
   let created = 0;
@@ -32,7 +32,7 @@ export async function runDueReminders(now: Date): Promise<number> {
       type: "DUE_SOON",
       taskId: p.taskId,
       actorId: null,
-      data: { partId: p.id, dueAt: iso },
+      data: { partId: p.id, dueAt: iso, taskTitle: p.task.title },
       dedupeKey: `due:${p.id}:${iso}`,
     });
     if (id) created++;

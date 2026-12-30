@@ -57,6 +57,8 @@ export async function listFollowUps(actorId: string, f: FollowUpFilter): Promise
  * while still a member of the task; anyone else gets NOT_FOUND. Idempotent.
  */
 export async function resolveFollowUp(actorId: string, mentionId: string): Promise<FollowUpDTO> {
+  // Never let a non-string id reach Prisma: `{ not: "x" }` would match every row.
+  if (typeof mentionId !== "string" || mentionId.length === 0) throw new AppError("NOT_FOUND", "Follow-up not found");
   const where: Prisma.MentionWhereInput = {
     id: mentionId,
     OR: [{ mentionedUserId: actorId }, { requesterId: actorId }],
@@ -64,7 +66,8 @@ export async function resolveFollowUp(actorId: string, mentionId: string): Promi
   };
   const found = await db.mention.findFirst({ where, select: { id: true } });
   if (!found) throw new AppError("NOT_FOUND", "Follow-up not found");
-  await db.mention.updateMany({ where: { id: mentionId, resolvedAt: null }, data: { resolvedAt: new Date() } });
+  // Same scoping as the check above, so the update can only ever touch this actor's follow-up.
+  await db.mention.updateMany({ where: { ...where, resolvedAt: null }, data: { resolvedAt: new Date() } });
   const row = await db.mention.findUniqueOrThrow({ where: { id: mentionId }, include: followUpInclude });
   return toFollowUpDTO(row);
 }

@@ -5,6 +5,8 @@ import { LIMITS } from "@/lib/validation";
 import type { AttachmentDTO } from "@/server/services/types";
 
 export type UploadOptions = {
+  /** "chat" uploads are drafts until sent with a message; default "task". */
+  purpose?: "task" | "chat";
   /** Called with 0..1 while the bytes are sent. */
   onProgress?(fraction: number): void;
   /** Aborting cancels the upload and discards the pending attachment. */
@@ -80,6 +82,7 @@ export async function uploadFile(taskId: string, file: File, opts: UploadOptions
       filename: file.name,
       mime: file.type || "application/octet-stream",
       size: file.size,
+      purpose: opts.purpose ?? "task",
     }),
     signal: opts.signal,
   });

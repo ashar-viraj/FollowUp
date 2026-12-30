@@ -3,7 +3,7 @@ import { getSessionCookie } from "better-auth/cookies";
 
 const PUBLIC_PATHS = ["/login", "/signup"];
 
-// Cheap optimistic check (cookie presence only). Pages still verify the session.
+// Cheap optimistic check (cookie presence only). Pages verify the session for real.
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const hasSession = !!getSessionCookie(request);
@@ -14,9 +14,10 @@ export function proxy(request: NextRequest) {
     if (pathname !== "/") url.searchParams.set("next", pathname + search);
     return NextResponse.redirect(url);
   }
-  if (hasSession && isPublic) {
-    return NextResponse.redirect(new URL("/", request.url));
-  }
+  // NOTE: no "signed-in users away from /login" redirect here. Cookie presence
+  // doesn't mean the session is valid (expired, revoked, rotated secret), and the
+  // app layout would bounce an invalid one straight back → infinite loop. The
+  // login/signup pages do that redirect themselves after a real session check.
   return NextResponse.next();
 }
 

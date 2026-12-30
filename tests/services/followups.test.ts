@@ -116,3 +116,27 @@ describe("followups", () => {
     ).rejects.toMatchObject({ code: "VALIDATION" });
   });
 });
+
+describe("resolveFollowUp hardening (review finding #1)", () => {
+  beforeEach(resetDb);
+
+  it("a non-string mentionId cannot resolve other people's follow-ups", async () => {
+    const mallory = await makeUser();
+    const ann = await makeUser();
+    const bob = await makeUser();
+    // Mallory has a follow-up of her own somewhere.
+    const own = await makeTask(mallory.id, { memberIds: [ann.id] });
+    const m1 = await db.message.create({ data: { taskId: own.id, authorId: ann.id, body: "hi" } });
+    await db.mention.create({ data: { messageId: m1.id, taskId: own.id, mentionedUserId: mallory.id, requesterId: ann.id } });
+    // A victim task Mallory is not part of.
+    const victim = await makeTask(ann.id, { memberIds: [bob.id] });
+    const m2 = await db.message.create({ data: { taskId: victim.id, authorId: ann.id, body: "hey" } });
+    await db.mention.create({ data: { messageId: m2.id, taskId: victim.id, mentionedUserId: bob.id, requesterId: ann.id } });
+
+    await expect(
+      resolveFollowUp(mallory.id, { not: "x" } as unknown as string),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await db.mention.count({ where: { taskId: victim.id, resolvedAt: null } })).toBe(1);
+    expect(await db.mention.count({ where: { taskId: own.id, resolvedAt: null } })).toBe(1);
+  });
+});

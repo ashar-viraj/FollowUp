@@ -127,10 +127,11 @@ describe("attachments", () => {
       const u = await requestUpload(bob.id, task.id, { filename: "small.bin", mime: "application/octet-stream", size: 1024 });
       const row = await db.attachment.findUniqueOrThrow({ where: { id: u.attachmentId } });
       await put(u, new Uint8Array(11 * 1024 * 1024));
-      expect(await headSize(row.storageKey)).toBe(11 * 1024 * 1024);
+      expect(await headSize(`staging/${u.attachmentId}`)).toBe(11 * 1024 * 1024);
 
       await expect(confirmUpload(bob.id, u.attachmentId)).rejects.toMatchObject({ code: "VALIDATION" });
       expect(await db.attachment.findUnique({ where: { id: u.attachmentId } })).toBeNull();
+      expect(await headSize(`staging/${u.attachmentId}`)).toBeNull();
       expect(await headSize(row.storageKey)).toBeNull();
       expect(emitToTask).not.toHaveBeenCalled();
     });
@@ -182,6 +183,75 @@ describe("attachments", () => {
       expect(res.headers.get("content-disposition") ?? "").toMatch(/^attachment/);
       expect(res.headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''notes%20v1.txt");
       expect(await res.text()).toBe("hello");
+    });
+  });
+
+  describe("staging uploads", () => {
+    it("the PUT goes to a staging key; confirm copies it to the final key and removes the staging object", async () => {
+      const { bob, task } = await setup();
+      const u = await requestUpload(bob.id, task.id, { filename: "a.txt", mime: "text/plain", size: 5 });
+      const row = await db.attachment.findUniqueOrThrow({ where: { id: u.attachmentId } });
+      await put(u, "hello");
+      expect(await headSize(`staging/${u.attachmentId}`)).toBe(5);
+      expect(await headSize(row.storageKey)).toBeNull();
+
+      await confirmUpload(bob.id, u.attachmentId);
+      expect(await headSize(row.storageKey)).toBe(5);
+      expect(await headSize(`staging/${u.attachmentId}`)).toBeNull();
+    });
+
+    it("a 12 MiB PUT to the old upload URL after confirm doesn't change the stored file", async () => {
+      const { bob, carol, task } = await setup();
+      const u = await requestUpload(bob.id, task.id, { filename: "a.txt", mime: "text/plain", size: 5 });
+      await put(u, "hello");
+      const dto = await confirmUpload(bob.id, u.attachmentId);
+      const finalKey = (await db.attachment.findUniqueOrThrow({ where: { id: dto.id } })).storageKey;
+
+      await put(u, new Uint8Array(12 * 1024 * 1024)); // the ticket is still valid for a few minutes
+      expect(await headSize(finalKey)).toBe(5);
+      expect((await confirmUpload(bob.id, dto.id)).size).toBe(5);
+      const res = await fetch(await getDownloadUrl(carol.id, dto.id));
+      expect(await res.text()).toBe("hello");
+    });
+
+    it("a confirm that loses to a concurrent delete of the row removes the copied object", async () => {
+      const { bob, task } = await setup();
+      const u = await requestUpload(bob.id, task.id, { filename: "a.txt", mime: "text/plain", size: 5 });
+      const row = await db.attachment.findUniqueOrThrow({ where: { id: u.attachmentId } });
+      await put(u, "hello");
+      // The row is swept (or the task deleted) after the copy but before READY is written.
+      const original = db.$transaction.bind(db) as (fn: unknown) => Promise<unknown>;
+      const spy = vi.spyOn(db, "$transaction").mockImplementationOnce((async (fn: unknown) => {
+        await db.attachment.delete({ where: { id: u.attachmentId } });
+        return original(fn);
+      }) as never);
+      await expect(confirmUpload(bob.id, u.attachmentId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+      spy.mockRestore();
+      expect(await headSize(row.storageKey)).toBeNull();
+    });
+  });
+
+  describe("chat drafts", () => {
+    it("purpose 'chat' creates a draft: confirm doesn't log or emit, and it's hidden from listAttachments", async () => {
+      const { bob, carol, task } = await setup();
+      const u = await requestUpload(bob.id, task.id, { filename: "d.txt", mime: "text/plain", size: 5, purpose: "chat" });
+      expect((await db.attachment.findUniqueOrThrow({ where: { id: u.attachmentId } })).draft).toBe(true);
+      await put(u, "draft");
+      const dto = await confirmUpload(bob.id, u.attachmentId);
+      expect(dto).toMatchObject({ id: u.attachmentId, size: 5, messageId: null });
+      expect((await db.attachment.findUniqueOrThrow({ where: { id: dto.id } })).status).toBe("READY");
+      expect(await db.activityEvent.count()).toBe(0);
+      expect(emitToTask).not.toHaveBeenCalled();
+      expect(await listAttachments(carol.id, task.id)).toEqual([]);
+      expect(await listAttachments(bob.id, task.id)).toEqual([]);
+    });
+
+    it("purpose defaults to 'task' (not a draft)", async () => {
+      const { bob, task } = await setup();
+      const u = await requestUpload(bob.id, task.id, { filename: "d.txt", mime: "text/plain", size: 5 });
+      expect((await db.attachment.findUniqueOrThrow({ where: { id: u.attachmentId } })).draft).toBe(false);
+      const t = await requestUpload(bob.id, task.id, { filename: "d.txt", mime: "text/plain", size: 5, purpose: "task" });
+      expect((await db.attachment.findUniqueOrThrow({ where: { id: t.attachmentId } })).draft).toBe(false);
     });
   });
 
@@ -297,6 +367,11 @@ describe("attachments", () => {
       asUser(bob.id);
       expect((await post("{oops")).status).toBe(400);
       expect((await post(JSON.stringify({ taskId: task.id, filename: "a", size: "5" }))).status).toBe(400);
+      expect((await post(JSON.stringify({ taskId: task.id, filename: "a", size: 5, purpose: "other" }))).status).toBe(400);
+      const chat = await post(JSON.stringify({ taskId: task.id, filename: "a", size: 5, purpose: "chat" }));
+      expect(chat.status).toBe(201);
+      const { attachmentId } = await chat.json();
+      expect((await db.attachment.findUniqueOrThrow({ where: { id: attachmentId } })).draft).toBe(true);
       expect(
         (await post(JSON.stringify({ taskId: task.id, filename: "a", size: LIMITS.attachmentMaxBytes + 1 }))).status,
       ).toBe(400);

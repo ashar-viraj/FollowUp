@@ -132,6 +132,7 @@ export function Composer({
         { key, name: file.name, size: file.size, mime: file.type, progress: 0, attachment: null },
       ]);
       uploadFile(taskId, file, {
+        purpose: "chat",
         signal: controller.signal,
         onProgress: (f) => setPending((p) => p.map((x) => (x.key === key ? { ...x, progress: f } : x))),
       })

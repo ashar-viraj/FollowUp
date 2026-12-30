@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { notify } from "@/server/services/notifications";
 import { emitToTask } from "@/server/realtime/emit";
 import { listActivity } from "@/server/services/activity";
+import { lockTask } from "@/server/services/access";
+import { removeMember } from "@/server/services/members";
 import { assignPart, removePart, setPartDone } from "@/server/services/parts";
 import { getTaskDetail } from "@/server/services/tasks";
 import { resetDb } from "../helpers/db";
@@ -84,6 +86,36 @@ describe("parts", () => {
       assignPart(owner.id, t.id, { assigneeId: m.id, description: "x".repeat(1001) }),
     ).rejects.toMatchObject({ code: "VALIDATION" });
     expect(await db.taskPart.count()).toBe(0);
+  });
+
+  it("assigning a part while the assignee is being removed never leaves a part for a non-member", async () => {
+    const ann = await makeUser();
+    const bob = await makeUser();
+    const t = await makeTask(ann.id, { memberIds: [bob.id] });
+    let assigning: Promise<unknown> | undefined;
+    await db.$transaction(async (tx) => {
+      await lockTask(tx, t.id); // what removeMember does first
+      assigning = assignPart(ann.id, t.id, { assigneeId: bob.id }).catch((e: unknown) => e);
+      await new Promise((r) => setTimeout(r, 300));
+      await tx.taskMember.deleteMany({ where: { taskId: t.id, userId: bob.id } });
+    });
+    expect(await assigning).toMatchObject({ code: "VALIDATION" });
+    expect(await db.taskPart.count()).toBe(0);
+  });
+
+  it("concurrent removeMember + assignPart never leave a part for a non-member", async () => {
+    const ann = await makeUser();
+    for (let i = 0; i < 10; i++) {
+      const bob = await makeUser();
+      const t = await makeTask(ann.id, { memberIds: [bob.id] });
+      await Promise.allSettled([
+        assignPart(ann.id, t.id, { assigneeId: bob.id }),
+        removeMember(ann.id, t.id, bob.id),
+      ]);
+      const parts = await db.taskPart.findMany({ where: { taskId: t.id } });
+      const member = await db.taskMember.findUnique({ where: { taskId_userId: { taskId: t.id, userId: bob.id } } });
+      if (!member) expect(parts).toHaveLength(0);
+    }
   });
 
   it("two parts done → task status DONE", async () => {

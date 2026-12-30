@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { Server as IOServer } from "socket.io";
 import { getUserIdFromHeaders } from "@/lib/session-core";
-import { requireMember } from "@/server/services/access";
+import { isMember, requireMember } from "@/server/services/access";
 import { getIo, setIo, taskRoom, userRoom } from "./emit";
 
 type JoinAck = { ok: true } | { ok: false; error: "NOT_FOUND" };
@@ -54,6 +54,12 @@ export function attachSocketServer(http: HttpServer): IOServer | null {
         return reply({ ok: false, error: "NOT_FOUND" });
       }
       await socket.join(taskRoom(taskId));
+      // Close the check-then-join race: if removeMember committed (and ran
+      // socketsLeave) between the check above and the join, undo the join.
+      if (!(await isMember(userId, taskId))) {
+        await socket.leave(taskRoom(taskId));
+        return reply({ ok: false, error: "NOT_FOUND" });
+      }
       reply({ ok: true });
     });
 

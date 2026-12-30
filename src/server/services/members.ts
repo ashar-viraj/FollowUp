@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { AppError } from "@/server/errors";
 import { emitToTask, emitToUser, removeUserFromTaskRoom } from "@/server/realtime/emit";
-import { requireMember, requireOwner } from "./access";
+import { lockTask, requireMember, requireOwner } from "./access";
 import { logActivity } from "./activity";
 import { areFriends, listFriends } from "./friends";
 import { notify } from "./notifications";
@@ -57,6 +57,9 @@ export async function addMember(actorId: string, taskId: string, userId: string)
  */
 export async function removeMember(actorId: string, taskId: string, userId: string): Promise<void> {
   await db.$transaction(async (tx) => {
+    // Serialise with assignPart / postMessage so they can't add a part or an open
+    // mention for this user after we've cleaned up.
+    await lockTask(tx, taskId);
     const { role } = await requireMember(actorId, taskId, tx);
     if (actorId !== userId && role !== "OWNER") {
       throw new AppError("FORBIDDEN", "Only the task owner can remove members");

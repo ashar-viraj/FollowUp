@@ -2,6 +2,7 @@ import "dotenv/config";
 import { createServer } from "node:http";
 import next from "next";
 import { attachSocketServer } from "./src/server/realtime/attach";
+import { startAttachmentSweeper } from "./src/server/jobs/attachment-sweeper";
 import { startDueReminderLoop } from "./src/server/jobs/due-reminders";
 import { ensureBucket } from "./src/server/storage";
 
@@ -25,6 +26,7 @@ async function main() {
     await ensureBucket().catch((e) => console.error("[storage] ensureBucket failed:", e));
   }
   const stopReminders = startDueReminderLoop();
+  const stopSweeper = startAttachmentSweeper();
 
   httpServer.listen(port, () => {
     console.log(`> FollowUp ready on http://localhost:${port} (${dev ? "development" : "production"})`);
@@ -32,6 +34,7 @@ async function main() {
 
   const shutdown = () => {
     stopReminders();
+    stopSweeper();
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

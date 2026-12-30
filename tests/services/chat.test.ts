@@ -13,6 +13,8 @@ import { requireUserId } from "@/lib/session";
 import { AppError } from "@/server/errors";
 import { LIMITS } from "@/lib/validation";
 import { emitToTask } from "@/server/realtime/emit";
+import { lockTask } from "@/server/services/access";
+import { listAttachments } from "@/server/services/attachments";
 import { listMessages, postMessage } from "@/server/services/chat";
 import { notify } from "@/server/services/notifications";
 import { resetDb } from "../helpers/db";
@@ -22,14 +24,14 @@ async function setup() {
   const ann = await makeUser({ username: "ann" });
   const bob = await makeUser({ username: "bob" });
   const carol = await makeUser({ username: "carol" });
-  const task = await makeTask(ann.id, { memberIds: [bob.id] });
+  const task = await makeTask(ann.id, { memberIds: [bob.id], title: "Launch plan" });
   return { ann, bob, carol, task };
 }
 
 async function makeAttachment(
   taskId: string,
   uploaderId: string,
-  o: Partial<{ status: "PENDING" | "READY"; messageId: string | null }> = {},
+  o: Partial<{ status: "PENDING" | "READY"; messageId: string | null; draft: boolean }> = {},
 ) {
   return db.attachment.create({
     data: {
@@ -41,6 +43,7 @@ async function makeAttachment(
       size: 5,
       status: o.status ?? "READY",
       messageId: o.messageId ?? null,
+      draft: o.draft ?? false,
     },
   });
 }
@@ -111,7 +114,7 @@ describe("chat", () => {
         type: "MENTION",
         taskId: task.id,
         actorId: ann.id,
-        data: { messageId: m.id, excerpt: "@Bob can you send the file? @carol @ann" },
+        data: { messageId: m.id, excerpt: "@Bob can you send the file? @carol @ann", taskTitle: "Launch plan" },
       });
       expect(carol).toBeTruthy();
     });
@@ -153,6 +156,58 @@ describe("chat", () => {
       });
       const rows = await db.attachment.findMany({ where: { messageId: m.id } });
       expect(rows).toHaveLength(2);
+    });
+
+    it("MENTION data snapshots the task title at posting time", async () => {
+      const { ann, task } = await setup();
+      await postMessage(ann.id, task.id, { body: "@bob first" });
+      await db.task.update({ where: { id: task.id }, data: { title: "Renamed" } });
+      await postMessage(ann.id, task.id, { body: "@bob second" });
+      const titles = vi.mocked(notify).mock.calls.map((c) => (c[0].data as { taskTitle: string }).taskTitle);
+      expect(titles).toEqual(["Launch plan", "Renamed"]);
+    });
+
+    it("sending a chat draft publishes it: draft cleared, ATTACHMENT_ADDED logged, task:changed emitted", async () => {
+      const { ann, bob, task } = await setup();
+      const draft = await makeAttachment(task.id, ann.id, { draft: true });
+      expect(await listAttachments(bob.id, task.id)).toEqual([]);
+
+      const m = await postMessage(ann.id, task.id, { body: "see file", attachmentIds: [draft.id] });
+      const row = await db.attachment.findUniqueOrThrow({ where: { id: draft.id } });
+      expect(row).toMatchObject({ draft: false, messageId: m.id });
+      const events = await db.activityEvent.findMany({ where: { taskId: task.id } });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        type: "ATTACHMENT_ADDED",
+        actorId: ann.id,
+        data: { attachmentId: draft.id, filename: "a.txt", size: 5 },
+      });
+      expect((await listAttachments(bob.id, task.id)).map((a) => a.id)).toEqual([draft.id]);
+      expect(emitToTask).toHaveBeenCalledWith(task.id, "task:changed", { taskId: task.id });
+    });
+
+    it("a failed post leaves the draft as a draft and logs nothing", async () => {
+      const { ann, task } = await setup();
+      const draft = await makeAttachment(task.id, ann.id, { draft: true });
+      await expect(
+        postMessage(ann.id, task.id, { body: "x", attachmentIds: [draft.id, "missing"] }),
+      ).rejects.toMatchObject({ code: "VALIDATION" });
+      expect(await db.attachment.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({ draft: true, messageId: null });
+      expect(await db.activityEvent.count()).toBe(0);
+    });
+
+    it("a mention racing with removal of the mentioned member creates no open mention for a non-member", async () => {
+      const { ann, bob, task } = await setup();
+      let posting: Promise<unknown> | undefined;
+      await db.$transaction(async (tx) => {
+        await lockTask(tx, task.id); // what removeMember does first
+        posting = postMessage(ann.id, task.id, { body: "@bob ping" });
+        await new Promise((r) => setTimeout(r, 300));
+        await tx.taskMember.deleteMany({ where: { taskId: task.id, userId: bob.id } });
+      });
+      await posting;
+      expect(await db.mention.count({ where: { mentionedUserId: bob.id } })).toBe(0);
+      expect(notify).not.toHaveBeenCalled();
     });
 
     it("rejects attachments that aren't the actor's own READY unlinked ones in this task (and rolls back)", async () => {
